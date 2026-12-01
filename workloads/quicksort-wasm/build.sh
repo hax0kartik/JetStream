@@ -15,6 +15,7 @@ emcc -o build/quicksort.js \
     -s WASM=1 -O2 \
     -g1 --emit-symbol-map \
     -s MODULARIZE=1 \
+    -s SUPPORT_BIG_ENDIAN=1 \
     -s EXPORT_NAME=setupModule \
     -s INCOMING_MODULE_JS_API=wasmBinary,print,printErr,preRun,postRun,noInitialRun \
     quicksort.c | tee -a "$BUILD_LOG"

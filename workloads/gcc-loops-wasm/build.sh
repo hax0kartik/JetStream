@@ -15,6 +15,7 @@ em++ -o build/gcc-loops.js \
     -s WASM=1 -O2 \
     -g1 --emit-symbol-map \
     -s MODULARIZE=1 -s EXPORT_NAME=setupModule \
+    -s SUPPORT_BIG_ENDIAN=1 \
     -s INCOMING_MODULE_JS_API=wasmBinary,print,printErr,preRun,postRun,noInitialRun \
     -DSMALL_PROBLEM_SIZE=1 \
     gcc-loops.cpp | tee -a "$BUILD_LOG"
