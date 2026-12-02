@@ -182,11 +182,17 @@ class EmscriptenSjLj extends EmscriptenEH {}
 // include: runtime_debug.js
 // end include: runtime_debug.js
 // Memory management
+/** @type {!DataView} */ var HEAP_DATA_VIEW;
+
 var runtimeInitialized = false;
 
 function updateMemoryViews() {
   var b = wasmMemory.buffer;
   HEAPU8 = new Uint8Array(b);
+  HEAPU16 = new Uint16Array(b);
+  HEAPU32 = new Uint32Array(b);
+  HEAP_DATA_VIEW = new DataView(b);
+  LE_HEAP_UPDATE();
 }
 
 // include: memoryprofiler.js
@@ -261,8 +267,8 @@ async function getWasmBinary(binaryFile) {
   if (!wasmBinary) {
     // Fetch the binary using readAsync
     try {
-      var response = await readAsync(binaryFile);
-      return new Uint8Array(response);
+      // Await so a rejection is caught and falls back to getBinarySync.
+      return await readAsync(binaryFile);
     } catch {}
   }
   // Otherwise, getBinarySync should be able to get it synchronously
@@ -344,6 +350,12 @@ class ExitStatus {
   }
 }
 
+/** @type {!Uint16Array} */ var HEAPU16;
+
+/** @type {!Uint32Array} */ var HEAPU32;
+
+var LE_ATOMICS_NATIVE_BYTE_ORDER = [];
+
 var callRuntimeCallbacks = callbacks => {
   while (callbacks.length > 0) {
     // Pass the module as the first argument.
@@ -355,11 +367,11 @@ var onPostRuns = [];
 
 var onPreRuns = [];
 
+/** @type {!Uint8Array} */ var HEAPU8;
+
 var abortOnCannotGrowMemory = requestedSize => {
   abort("OOM");
 };
-
-/** @type {!Uint8Array} */ var HEAPU8;
 
 var _emscripten_resize_heap = requestedSize => {
   var oldSize = HEAPU8.length;
@@ -367,6 +379,13 @@ var _emscripten_resize_heap = requestedSize => {
   requestedSize >>>= 0;
   abortOnCannotGrowMemory(requestedSize);
 };
+
+LE_ATOMICS_NATIVE_BYTE_ORDER = (new Int8Array(new Int16Array([ 1 ]).buffer)[0] === 1) ? [ /* little endian */ (x => x), (x => x), undefined, (x => x) ] : [ /* big endian */ (x => x), (x => (((x & 65280) << 8) | ((x & 255) << 24)) >> 16), undefined, (x => ((x >> 24) & 255) | ((x >> 8) & 65280) | ((x & 65280) << 8) | ((x & 255) << 24)) ];
+
+function LE_HEAP_UPDATE() {
+  HEAPU16.unsigned = (x => x & 65535);
+  HEAPU32.unsigned = (x => x >>> 0);
+}
 
 // End JS library code
 // include: postlibrary.js

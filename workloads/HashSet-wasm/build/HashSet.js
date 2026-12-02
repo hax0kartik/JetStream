@@ -187,12 +187,17 @@ class EmscriptenSjLj extends EmscriptenEH {}
 // include: runtime_debug.js
 // end include: runtime_debug.js
 // Memory management
+/** @type {!DataView} */ var HEAP_DATA_VIEW;
+
 var runtimeInitialized = false;
 
 function updateMemoryViews() {
   var b = wasmMemory.buffer;
   HEAPU8 = new Uint8Array(b);
+  HEAPU16 = new Uint16Array(b);
   HEAPU32 = new Uint32Array(b);
+  HEAP_DATA_VIEW = new DataView(b);
+  LE_HEAP_UPDATE();
 }
 
 // include: memoryprofiler.js
@@ -267,8 +272,8 @@ async function getWasmBinary(binaryFile) {
   if (!wasmBinary) {
     // Fetch the binary using readAsync
     try {
-      var response = await readAsync(binaryFile);
-      return new Uint8Array(response);
+      // Await so a rejection is caught and falls back to getBinarySync.
+      return await readAsync(binaryFile);
     } catch {}
   }
   // Otherwise, getBinarySync should be able to get it synchronously
@@ -350,6 +355,16 @@ class ExitStatus {
   }
 }
 
+/** @type {!Uint16Array} */ var HEAPU16;
+
+/** @type {!Uint32Array} */ var HEAPU32;
+
+var LE_ATOMICS_NATIVE_BYTE_ORDER = [];
+
+var LE_HEAP_LOAD_U32 = byteOffset => HEAP_DATA_VIEW.getUint32(byteOffset, true);
+
+var LE_HEAP_STORE_U32 = (byteOffset, value) => HEAP_DATA_VIEW.setUint32(byteOffset, value, true);
+
 var callRuntimeCallbacks = callbacks => {
   while (callbacks.length > 0) {
     // Pass the module as the first argument.
@@ -365,11 +380,11 @@ var __abort_js = () => abort("");
 
 var _emscripten_date_now = () => Date.now();
 
+/** @type {!Uint8Array} */ var HEAPU8;
+
 var abortOnCannotGrowMemory = requestedSize => {
   abort("OOM");
 };
-
-/** @type {!Uint8Array} */ var HEAPU8;
 
 var _emscripten_resize_heap = requestedSize => {
   var oldSize = HEAPU8.length;
@@ -378,20 +393,22 @@ var _emscripten_resize_heap = requestedSize => {
   abortOnCannotGrowMemory(requestedSize);
 };
 
-var _fd_close = fd => 52;
+const ENOSYS = 52;
 
-var INT53_MAX = 9007199254740992;
+var _fd_close = fd => ENOSYS;
 
-var INT53_MIN = -9007199254740992;
+const ESPIPE = 70;
+
+const INT53_MAX = 9007199254740992;
+
+const INT53_MIN = -9007199254740992;
 
 var bigintToI53Checked = num => (num < INT53_MIN || num > INT53_MAX) ? NaN : Number(num);
 
 function _fd_seek(fd, offset, whence, newOffset) {
   offset = bigintToI53Checked(offset);
-  return 70;
+  return ESPIPE;
 }
-
-var printCharBuffers = [ null, [], [] ];
 
 var UTF8Decoder = globalThis.TextDecoder && new TextDecoder;
 
@@ -459,6 +476,8 @@ var UTF8Decoder = globalThis.TextDecoder && new TextDecoder;
   return str;
 };
 
+var printCharBuffers = [ null, [], [] ];
+
 var printChar = (stream, curr) => {
   var buffer = printCharBuffers[stream];
   if (!curr || curr === 10) {
@@ -469,35 +488,19 @@ var printChar = (stream, curr) => {
   }
 };
 
-/**
-   * Given a pointer 'ptr' to a null-terminated UTF8-encoded string in the
-   * emscripten HEAP, returns a copy of that string as a Javascript String object.
-   *
-   * @param {number} ptr
-   * @param {number=} maxBytesToRead - An optional length that specifies the
-   *   maximum number of bytes to read. You can omit this parameter to scan the
-   *   string until the first 0 byte. If maxBytesToRead is passed, and the string
-   *   at [ptr, ptr+maxBytesToReadr[ contains a null byte in the middle, then the
-   *   string will cut short at that byte index.
-   * @param {boolean=} ignoreNul - If true, the function will not stop on a NUL character.
-   * @return {string}
-   */ var UTF8ToString = (ptr, maxBytesToRead, ignoreNul) => ptr ? UTF8ArrayToString(HEAPU8, ptr, maxBytesToRead, ignoreNul) : "";
-
-/** @type {!Uint32Array} */ var HEAPU32;
-
 var _fd_write = (fd, iov, iovcnt, pnum) => {
   // hack to support printf in SYSCALLS_REQUIRE_FILESYSTEM=0
   var num = 0;
   for (var i = 0; i < iovcnt; i++) {
-    var ptr = HEAPU32[((iov) >> 2)];
-    var len = HEAPU32[(((iov) + (4)) >> 2)];
+    var ptr = LE_HEAP_LOAD_U32(((iov) >> 2) * 4);
+    var len = LE_HEAP_LOAD_U32((((iov) + (4)) >> 2) * 4);
     iov += 8;
     for (var j = 0; j < len; j++) {
       printChar(fd, HEAPU8[ptr + j]);
     }
     num += len;
   }
-  HEAPU32[((pnum) >> 2)] = num;
+  LE_HEAP_STORE_U32(((pnum) >> 2) * 4, num);
   return 0;
 };
 
@@ -531,25 +534,24 @@ var handleException = e => {
 var lengthBytesUTF8 = str => {
   var len = 0;
   for (var i = 0; i < str.length; ++i) {
-    // Gotcha: charCodeAt returns a 16-bit word that is a UTF-16 encoded code
-    // unit, not a Unicode code point of the character! So decode
-    // UTF16->UTF32->UTF8.
-    // See http://unicode.org/faq/utf_bom.html#utf16-3
-    var c = str.charCodeAt(i);
-    // possibly a lead surrogate
-    if (c <= 127) {
+    var u = str.codePointAt(i);
+    if (u <= 127) {
       len++;
-    } else if (c <= 2047) {
+    } else if (u <= 2047) {
       len += 2;
-    } else if (c >= 55296 && c <= 57343) {
-      len += 4;
-      ++i;
-    } else {
+    } else if (u <= 65535) {
       len += 3;
+    } else {
+      len += 4;
+      // Gotcha: if codePoint is over 0xFFFF, it is represented as a surrogate pair in UTF-16.
+      // We need to manually skip over the second code unit for correct iteration.
+      i++;
     }
   }
   return len;
 };
+
+var stackAlloc = sz => __emscripten_stack_alloc(sz);
 
 var stringToUTF8Array = (str, heap, outIdx, maxBytesToWrite) => {
   // Parameter maxBytesToWrite is not optional. Negative values, 0, null,
@@ -593,14 +595,19 @@ var stringToUTF8Array = (str, heap, outIdx, maxBytesToWrite) => {
 
 var stringToUTF8 = (str, outPtr, maxBytesToWrite) => stringToUTF8Array(str, HEAPU8, outPtr, maxBytesToWrite);
 
-var stackAlloc = sz => __emscripten_stack_alloc(sz);
-
 var stringToUTF8OnStack = str => {
   var size = lengthBytesUTF8(str) + 1;
   var ret = stackAlloc(size);
   stringToUTF8(str, ret, size);
   return ret;
 };
+
+LE_ATOMICS_NATIVE_BYTE_ORDER = (new Int8Array(new Int16Array([ 1 ]).buffer)[0] === 1) ? [ /* little endian */ (x => x), (x => x), undefined, (x => x) ] : [ /* big endian */ (x => x), (x => (((x & 65280) << 8) | ((x & 255) << 24)) >> 16), undefined, (x => ((x >> 24) & 255) | ((x >> 8) & 65280) | ((x & 65280) << 8) | ((x & 255) << 24)) ];
+
+function LE_HEAP_UPDATE() {
+  HEAPU16.unsigned = (x => x & 65535);
+  HEAPU32.unsigned = (x => x >>> 0);
+}
 
 // End JS library code
 // include: postlibrary.js
@@ -649,10 +656,10 @@ function callMain(args = []) {
   var argv = stackAlloc((argc + 1) * 4);
   var argv_ptr = argv;
   for (var arg of args) {
-    HEAPU32[((argv_ptr) >> 2)] = stringToUTF8OnStack(arg);
+    LE_HEAP_STORE_U32(((argv_ptr) >> 2) * 4, stringToUTF8OnStack(arg));
     argv_ptr += 4;
   }
-  HEAPU32[((argv_ptr) >> 2)] = 0;
+  LE_HEAP_STORE_U32(((argv_ptr) >> 2) * 4, 0);
   try {
     var ret = entryFunction(argc, argv);
     // if we're not running an evented main loop, it's time to exit
